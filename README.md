@@ -87,3 +87,7 @@ silently resetting it, preventing accidental re-sends.
 
 Logs use rotation and do not include selected message text. Review log and
 configuration permissions before running as a service.
+
+## License
+
+RandomBot is licensed under the [GNU General Public License v3.0 only](LICENSE).
