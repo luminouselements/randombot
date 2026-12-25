@@ -29,6 +29,34 @@ Copy-Item config.example.yaml config.yaml
 `config.yaml` is intentionally ignored by Git. Keep node addresses, channel
 selection, and custom message text local.
 
+Example configuration:
+
+```yaml
+meshtastic:
+  host: meshtastic.local
+  channel_index: 0
+
+schedule:
+  quiet_start_hour: 3
+  quiet_end_hour: 8
+  min_interval_hours: 3
+  max_interval_hours: 9
+
+behavior:
+  cycle_when_empty: false
+  dry_run: false
+  hold_seconds: 3
+
+logging:
+  file: /var/log/randombot.log
+
+state_file: /opt/randombot/state.json
+
+messages:
+  - "Example message one"
+  - "Example message two"
+```
+
 The main settings are:
 
 - `meshtastic.host`: TCP hostname or address. Set this or `serial_port`, not both.
