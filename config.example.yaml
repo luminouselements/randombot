@@ -1,8 +1,26 @@
 meshtastic:
-  # Use either host or serial_port, not both.
-  host: meshtastic.local
-  channel_index: 0
-  # serial_port: /dev/ttyACM0
+  hosts:
+    - name: home-node
+      # Use either host or serial_port, not both.
+      host: meshtastic.local
+      channel_index: 0
+      messages:
+        - "Example message for the home node"
+        - "Another home-node message"
+
+    - name: remote-node
+      host: 192.168.50.46
+      channel_index: 3
+      messages:
+        - "Example message for the remote node"
+        - "Another remote-node message"
+
+    # A USB serial node can also be configured:
+    # - name: usb-node
+    #   serial_port: /dev/ttyACM0
+    #   channel_index: 0
+    #   messages:
+    #     - "Example USB message"
 
 schedule:
   quiet_start_hour: 3
@@ -20,6 +38,3 @@ logging:
 
 state_file: /opt/randombot/state.json
 
-messages:
-  - "Example message one"
-  - "Example message two"

@@ -33,8 +33,20 @@ Example configuration:
 
 ```yaml
 meshtastic:
-  host: meshtastic.local
-  channel_index: 0
+  hosts:
+    - name: home-node
+      host: meshtastic.local
+      channel_index: 0
+      messages:
+        - "Example message for the home node"
+        - "Another home-node message"
+
+    - name: remote-node
+      host: 192.168.50.46
+      channel_index: 3
+      messages:
+        - "Example message for the remote node"
+        - "Another remote-node message"
 
 schedule:
   quiet_start_hour: 3
@@ -52,16 +64,17 @@ logging:
 
 state_file: /opt/randombot/state.json
 
-messages:
-  - "Example message one"
-  - "Example message two"
 ```
 
 The main settings are:
 
-- `meshtastic.host`: TCP hostname or address. Set this or `serial_port`, not both.
-- `meshtastic.serial_port`: USB serial device path.
-- `meshtastic.channel_index`: Meshtastic channel index, from 0 through 7.
+- `meshtastic.hosts`: A list of hosts. Each entry needs a unique `name`, one of
+  `host` or `serial_port`, a `channel_index`, and its own `messages` list.
+- `host`: TCP hostname or address. Set this or `serial_port`, not both.
+- `serial_port`: USB serial device path.
+- `channel_index`: Meshtastic channel index, from 0 through 7.
+- `messages`: Non-empty strings for that host. Each message must fit in 233
+  UTF-8 bytes.
 - `schedule.quiet_start_hour` / `quiet_end_hour`: Local-hour quiet window.
 - `schedule.min_interval_hours` / `max_interval_hours`: Random interval bounds.
 - `behavior.cycle_when_empty`: Reuse messages after all have been sent.
@@ -69,7 +82,18 @@ The main settings are:
 - `behavior.hold_seconds`: Delay after send before closing the interface.
 - `logging.file`: Rotating log destination.
 - `state_file`: JSON state destination.
-- `messages`: Non-empty strings. Each message must fit in 233 UTF-8 bytes.
+
+The older single-host format remains supported:
+
+```yaml
+meshtastic:
+  host: meshtastic.local
+  channel_index: 0
+
+messages:
+  - "Example message one"
+  - "Example message two"
+```
 
 ## Usage
 
@@ -99,18 +123,21 @@ The script exits with:
 
 For scheduled operation, invoke the script with an absolute `--config` path and
 use the same Python environment every time. The script is designed for one
-invocation per scheduled run; it does not run a long-lived loop.
+invocation per scheduled run; it does not run a long-lived loop. When multiple
+hosts are configured, each invocation sends to only one host and alternates
+from the previous host recorded in `state_file`.
 
 ## 🥋RandomBot — Schedule (*/15 8-23,0-2 * * *): At every 15th minute past every hour from 8 through 23 and every hour from 0 through 2.
 
 ```cron
-0 8-23,0-2 * * * /usr/bin/flock -w 45 /tmp/meshtastic-node.lock /usr/bin/timeout 60 /usr/bin/python3 /scripts/randombot/randombot.py --config /scripts/randombot/config.yaml >/dev/null 2>>/scripts/logs/randombot-cron.log
+*/15 8-23,0-2 * * * /usr/bin/flock -w 45 /tmp/meshtastic-node.lock /usr/bin/timeout 60 /usr/bin/python3 /scripts/randombot/randombot.py --config /scripts/randombot/config.yaml >/dev/null 2>>/scripts/logs/randombot-cron.log
 ```
 
 ## State and logging
 
-State is stored in `state_file`. The script records message hashes and the next
-eligible send time. Invalid or unreadable state aborts the run instead of
+State is stored in `state_file`. With multiple hosts, each host has its own
+message hashes and next eligible send time, plus a `last_host` value that
+controls alternation. Invalid or unreadable state aborts the run instead of
 silently resetting it, preventing accidental re-sends.
 
 Logs use rotation and do not include selected message text. Review log and

@@ -80,18 +80,40 @@ def load_state(path: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise StateError(f"State '{path}' must contain a JSON object.")
 
-    sent_hashes = data.get("sent_hashes", [])
-    next_send_at = data.get("next_send_at", 0)
+    if "hosts" in data:
+        hosts = data["hosts"]
+        if not isinstance(hosts, dict):
+            raise StateError(f"State '{path}' contains invalid hosts.")
+        for name, host_state in hosts.items():
+            validate_host_state(path, name, host_state)
+        last_host = data.get("last_host")
+        if last_host is not None and (
+            not isinstance(last_host, str) or not last_host
+        ):
+            raise StateError(f"State '{path}' contains invalid last_host.")
+        return {"hosts": hosts, "last_host": last_host}
+
+    validate_host_state(path, "legacy", data)
+    return {
+        "sent_hashes": data.get("sent_hashes", []),
+        "next_send_at": data.get("next_send_at", 0),
+    }
+
+
+def validate_host_state(path: str, name: str, state: Any) -> None:
+    if not isinstance(state, dict):
+        raise StateError(f"State '{path}' host '{name}' must be a JSON object.")
+
+    sent_hashes = state.get("sent_hashes", [])
+    next_send_at = state.get("next_send_at", 0)
     if not isinstance(sent_hashes, list) or not all(
         isinstance(value, str) and len(value) == 16
         and all(character in "0123456789abcdef" for character in value)
         for value in sent_hashes
     ):
-        raise StateError(f"State '{path}' contains invalid sent_hashes.")
+        raise StateError(f"State '{path}' host '{name}' contains invalid sent_hashes.")
     if isinstance(next_send_at, bool) or not isinstance(next_send_at, int) or next_send_at < 0:
-        raise StateError(f"State '{path}' contains invalid next_send_at.")
-
-    return {"sent_hashes": sent_hashes, "next_send_at": next_send_at}
+        raise StateError(f"State '{path}' host '{name}' contains invalid next_send_at.")
 
 
 def save_state(path: str, state: dict[str, Any]) -> None:
@@ -223,6 +245,85 @@ def get_number(
     return result
 
 
+def get_host_configs(
+    config: dict[str, Any], messages: list[str]
+) -> list[dict[str, Any]]:
+    mesh_cfg = get_mapping(config, "meshtastic")
+    hosts = mesh_cfg.get("hosts")
+
+    if "hosts" not in mesh_cfg:
+        host_cfg = dict(mesh_cfg)
+        host_cfg["name"] = "default"
+        host_cfg["messages"] = messages
+        return [validate_host_config(host_cfg, "meshtastic")]
+
+    if not isinstance(hosts, list) or not hosts:
+        raise ConfigError("Config 'meshtastic.hosts' must be a non-empty list.")
+
+    host_configs = []
+    names = set()
+    for index, host_cfg in enumerate(hosts):
+        section = f"meshtastic.hosts[{index}]"
+        if not isinstance(host_cfg, dict):
+            raise ConfigError(f"Config '{section}' must be a YAML mapping.")
+        validated = validate_host_config(host_cfg, section)
+        name = validated["name"]
+        if name in names:
+            raise ConfigError(f"Config host name '{name}' is duplicated.")
+        names.add(name)
+        host_configs.append(validated)
+    return host_configs
+
+
+def validate_host_config(host_cfg: dict[str, Any], section: str) -> dict[str, Any]:
+    name = host_cfg.get("name")
+    if not isinstance(name, str) or not name:
+        raise ConfigError(f"Config '{section}.name' must be a non-empty string.")
+
+    host = host_cfg.get("host")
+    serial_port = host_cfg.get("serial_port")
+    if host is not None and not isinstance(host, str):
+        raise ConfigError(f"Config '{section}.host' must be a string.")
+    if serial_port is not None and not isinstance(serial_port, str):
+        raise ConfigError(f"Config '{section}.serial_port' must be a string.")
+    if bool(host) == bool(serial_port):
+        raise ConfigError(
+            f"Configure exactly one of '{section}.host' or "
+            f"'{section}.serial_port'."
+        )
+
+    channel_index = get_int(host_cfg, "channel_index", 0, 0, 7)
+    host_messages = host_cfg.get("messages")
+    if not isinstance(host_messages, list) or not all(
+        isinstance(message, str) and message for message in host_messages
+    ):
+        raise ConfigError(
+            f"Config '{section}.messages' must be a list of non-empty strings."
+        )
+
+    return {
+        "name": name,
+        "host": host,
+        "serial_port": serial_port,
+        "channel_index": channel_index,
+        "messages": host_messages,
+    }
+
+
+def order_hosts(
+    host_configs: list[dict[str, Any]], last_host: str | None
+) -> list[dict[str, Any]]:
+    if len(host_configs) == 1 or last_host is None:
+        return host_configs
+
+    names = [host_cfg["name"] for host_cfg in host_configs]
+    if last_host not in names:
+        return host_configs
+
+    last_index = names.index(last_host)
+    return host_configs[last_index + 1 :] + host_configs[:last_index]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Randomized non-repeating Meshtastic message bot")
     parser.add_argument("--config", default="/opt/randombot/config.yaml", help="Path to config.yaml")
@@ -235,7 +336,6 @@ def main() -> int:
         logging_cfg = get_mapping(cfg, "logging")
         schedule_cfg = get_mapping(cfg, "schedule")
         behavior_cfg = get_mapping(cfg, "behavior")
-        mesh_cfg = get_mapping(cfg, "meshtastic")
 
         log_file = logging_cfg.get("file", "/var/log/randombot.log")
         state_file = cfg.get("state_file", "/opt/randombot/state.json")
@@ -263,76 +363,113 @@ def main() -> int:
         ):
             raise ConfigError("Config 'messages' must be a list of non-empty strings.")
 
-        channel_index = get_int(mesh_cfg, "channel_index", 0, 0, 7)
-        host = mesh_cfg.get("host")
-        serial_port = mesh_cfg.get("serial_port")
-        if host is not None and not isinstance(host, str):
-            raise ConfigError("Config 'meshtastic.host' must be a string.")
-        if serial_port is not None and not isinstance(serial_port, str):
-            raise ConfigError("Config 'meshtastic.serial_port' must be a string.")
-        if bool(host) == bool(serial_port):
-            raise ConfigError(
-                "Configure exactly one of 'meshtastic.host' or "
-                "'meshtastic.serial_port'."
-            )
+        host_configs = get_host_configs(cfg, messages)
 
         logger = setup_logging(log_file)
-        state = load_state(state_file)
+        persisted_state = load_state(state_file)
     except (ConfigError, StateError, OSError, ValueError) as exc:
         print(f"randombot: {exc}", file=sys.stderr)
         return 2
 
     now = datetime.now()
     now_ts = int(time.time())
-    if not args.force:
-        if is_quiet_hour(now, quiet_start, quiet_end):
-            logger.info("Quiet hours (%02d:00-%02d:00). Skipping.", quiet_start, quiet_end)
-            return 0
+    if not args.force and is_quiet_hour(now, quiet_start, quiet_end):
+        logger.info("Quiet hours (%02d:00-%02d:00). Skipping.", quiet_start, quiet_end)
+        return 0
 
-        next_send_at = int(state.get("next_send_at", 0))
-        if now_ts < next_send_at:
-            remaining_min = (next_send_at - now_ts) // 60
-            logger.info(
-                "Not due yet (next window at %s, ~%d min remaining). Skipping.",
-                datetime.fromtimestamp(next_send_at).strftime("%Y-%m-%d %H:%M:%S"),
-                remaining_min,
+    if "hosts" in persisted_state:
+        state = persisted_state
+    elif len(host_configs) == 1:
+        state = {
+            "hosts": {
+                host_configs[0]["name"]: {
+                    "sent_hashes": persisted_state["sent_hashes"],
+                    "next_send_at": persisted_state["next_send_at"],
+                }
+            },
+            "last_host": None,
+        }
+    else:
+        state = {"hosts": {}, "last_host": None}
+
+    had_payload_error = False
+    had_send_error = False
+    selected_any = False
+    for host_cfg in order_hosts(host_configs, state.get("last_host")):
+        name = host_cfg["name"]
+        host_state = state["hosts"].setdefault(
+            name, {"sent_hashes": [], "next_send_at": 0}
+        )
+        host_messages = host_cfg["messages"]
+
+        if not args.force:
+            next_send_at = host_state["next_send_at"]
+            if now_ts < next_send_at:
+                remaining_min = (next_send_at - now_ts) // 60
+                logger.info(
+                    "[%s] Not due yet (next window at %s, ~%d min remaining). Skipping.",
+                    name,
+                    datetime.fromtimestamp(next_send_at).strftime("%Y-%m-%d %H:%M:%S"),
+                    remaining_min,
+                )
+                continue
+
+        picked = pick_next_message(host_messages, host_state, cycle, logger)
+        if picked is None:
+            continue
+        chosen, h = picked
+        selected_any = True
+
+        byte_len = len(chosen.encode("utf-8"))
+        if byte_len > MAX_PAYLOAD_BYTES:
+            logger.error(
+                "[%s] Selected message exceeds %d UTF-8 bytes (%d bytes). Aborting.",
+                name,
+                MAX_PAYLOAD_BYTES,
+                byte_len,
             )
-            return 0
+            had_payload_error = True
+            break
 
-    picked = pick_next_message(messages, state, cycle, logger)
-    if picked is None:
-        return 0
-    chosen, h = picked
+        if dry_run:
+            print(f"--- DRY RUN [{name}] ({byte_len}/{MAX_PAYLOAD_BYTES} bytes) ---")
+            print(chosen)
+            sent = set(host_state["sent_hashes"])
+            remaining = sum(
+                1 for message in host_messages if msg_hash(message) not in sent
+            ) - 1
+            print(f"Remaining after send: {remaining}")
+            break
 
-    byte_len = len(chosen.encode("utf-8"))
-    if byte_len > MAX_PAYLOAD_BYTES:
-        logger.error("Selected message exceeds %d UTF-8 bytes (%d bytes). Aborting.", MAX_PAYLOAD_BYTES, byte_len)
-        return 1
+        try:
+            send_message(host_cfg, chosen, hold_seconds, logger)
+            host_state["sent_hashes"].append(h)
+            host_state["next_send_at"] = schedule_next_send(min_hours, max_hours)
+            state["last_host"] = name
+            save_state(state_file, state)
+        except (OSError, ValueError) as exc:
+            logger.error("[%s] Send or state update failed: %s", name, exc)
+            had_send_error = True
+            break
 
-    if dry_run:
-        print(f"--- DRY RUN ({byte_len}/{MAX_PAYLOAD_BYTES} bytes) ---")
-        print(chosen)
-        sent = set(state.get("sent_hashes", []))
-        remaining = sum(1 for message in messages if msg_hash(message) not in sent) - 1
-        print(f"Remaining after send: {remaining}")
-        return 0
+        logger.info(
+            "[%s] Sent: %s | Next send eligible at: %s | Sent count: %d/%d",
+            name,
+            h,
+            datetime.fromtimestamp(host_state["next_send_at"]).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            len(host_state["sent_hashes"]),
+            len(host_messages),
+        )
+        break
 
-    try:
-        send_message(mesh_cfg, chosen, hold_seconds, logger)
-        state["sent_hashes"].append(h)
-        state["next_send_at"] = schedule_next_send(min_hours, max_hours)
-        save_state(state_file, state)
-    except (OSError, ValueError) as exc:
-        logger.error("Send or state update failed: %s", exc)
+    if had_send_error:
         return 2
-
-    logger.info(
-        "Sent: %s | Next send eligible at: %s | Sent count: %d/%d",
-        h,
-        datetime.fromtimestamp(state["next_send_at"]).strftime("%Y-%m-%d %H:%M:%S"),
-        len(state["sent_hashes"]),
-        len(messages),
-    )
+    if had_payload_error:
+        return 1
+    if dry_run and not selected_any:
+        return 0
     return 0
 
 
